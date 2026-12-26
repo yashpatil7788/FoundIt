@@ -14,9 +14,10 @@ def required(name, alternate=None):
 
 
 POSTGRES_URI = required("SUPABASE_DB_URL", "POSTGRES_URI")
-# SQLAlchemy uses the psycopg2 driver for postgresql URLs.
-if POSTGRES_URI.startswith("postgres://"):
-    POSTGRES_URI = POSTGRES_URI.replace("postgres://", "postgresql://", 1)
+# Explicitly select the installed psycopg2 driver: SQLAlchemy 2.1 defaults
+# to psycopg (v3) for unqualified PostgreSQL URLs.
+if POSTGRES_URI.startswith(("postgres://", "postgresql://")):
+    POSTGRES_URI = "postgresql+psycopg2://" + POSTGRES_URI.split("://", 1)[1]
 SUPABASE_URL = required("SUPABASE_URL")
 SUPABASE_KEY = required("SUPABASE_KEY")
 SECRET_KEY = required("FLASK_SECRET_KEY")
