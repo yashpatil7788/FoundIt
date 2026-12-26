@@ -248,7 +248,7 @@
                 <h5>{{ item.name }}</h5>
                 <p>{{ item.description|truncate(100) }}</p>
                 <div><strong>Location:</strong> {{ item.location }}</div>
-                <div><strong>Contact:</strong> {{ item.contact_info }}</div>
+                <div><strong>Contact:</strong> {{ 'Sign in to view contact details' if current_user.role == 'guest' else item.contact_info }}</div>
                 <div><strong>Date:</strong> {{ item.date }}</div>
                 <div class="mt-3">
                   <a href="{{ url_for('lost_and_found.item_detail', item_id=item.id) }}" class="btn btn-primary btn-sm">View</a>
@@ -256,15 +256,18 @@
                     <a href="{{ url_for('lost_and_found.edit_item', item_id=item.id) }}" class="btn btn-secondary btn-sm">Edit</a>
                     {% if item.found_by_user %}
                       <form method="post" action="{{ url_for('lost_and_found.remove_found', item_id=item.id) }}" class="d-inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-info btn-sm">Remove Found</button>
                       </form>
                     {% endif %}
                     {% if item.status == 'claimed' %}
                       <form method="post" action="{{ url_for('lost_and_found.remove_claim', item_id=item.id) }}" class="d-inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-warning btn-sm">Remove Claim</button>
                       </form>
                     {% endif %}
                     <form method="post" action="{{ url_for('lost_and_found.delete_item', item_id=item.id) }}" class="d-inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                       <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                     </form>
                   {% endif %}

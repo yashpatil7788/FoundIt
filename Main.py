@@ -1,122 +1,115 @@
-from flask import Flask, render_template, redirect, url_for, request, flash, jsonify, make_response
-from flask_login import LoginManager, login_user, login_required, logout_user, current_user
-from datetime import datetime, timedelta
 import logging
+import os
+from datetime import timedelta
+
+from flask import Flask, flash, redirect, render_template, request, url_for
+from flask_login import LoginManager, current_user
+from flask_wtf.csrf import CSRFError, CSRFProtect
+
+import config
 import models
-
-# Import configuration
-from config import (
-    SECRET_KEY,
-    MAIL_SERVER,
-    MAIL_PORT,
-    MAIL_USERNAME,
-    MAIL_PASSWORD,
-    MAIL_USE_TLS,
-    MAIL_USE_SSL,
-    SESSION_TYPE,
-    SESSION_FILE_DIR,
-    SESSION_PERMANENT,
-)
-
-# Create the Flask app
-app = Flask(__name__)
-app.secret_key = SECRET_KEY
-
-# Log app startup
-logging.basicConfig(level=logging.INFO)
-logging.info('FoundIt Flask app starting up...')
-
-# Optional: Check DB connection at startup
-try:
-    from sqlalchemy import text
-    db = models.SessionLocal()
-    db.execute(text('SELECT 1'))
-    db.close()
-    logging.info('Database connection successful.')
-except Exception as e:
-    logging.error(f'Database connection failed: {e}')
-
-# Original config continues...
-app.config['REMEMBER_COOKIE_DURATION'] = timedelta(days=7)
-app.config.update(
-    MAIL_SERVER=MAIL_SERVER,
-    MAIL_PORT=MAIL_PORT,
-    MAIL_USERNAME=MAIL_USERNAME,
-    MAIL_PASSWORD=MAIL_PASSWORD,
-    MAIL_USE_TLS=MAIL_USE_TLS,
-    MAIL_USE_SSL=MAIL_USE_SSL
-)
-
-# Initialize Flask-Mail via extensions
 from extensions import mail
+
+app = Flask(__name__)
+app.config.update(
+    SECRET_KEY=config.SECRET_KEY,
+    MAIL_SERVER=config.MAIL_SERVER,
+    MAIL_PORT=config.MAIL_PORT,
+    MAIL_USERNAME=config.MAIL_USERNAME,
+    MAIL_PASSWORD=config.MAIL_PASSWORD,
+    MAIL_USE_TLS=config.MAIL_USE_TLS,
+    MAIL_USE_SSL=config.MAIL_USE_SSL,
+    SESSION_COOKIE_SECURE=config.COOKIE_SECURE,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    REMEMBER_COOKIE_SECURE=config.COOKIE_SECURE,
+    REMEMBER_COOKIE_HTTPONLY=True,
+    REMEMBER_COOKIE_SAMESITE="Lax",
+    REMEMBER_COOKIE_DURATION=timedelta(days=7),
+    MAX_CONTENT_LENGTH=config.MAX_UPLOAD_BYTES + 256 * 1024,
+)
+logging.basicConfig(level=logging.INFO)
 mail.init_app(app)
-
-# Configure Flask-Login
+csrf = CSRFProtect(app)
 login_manager = LoginManager(app)
-login_manager.login_view = 'auth.login'
+login_manager.login_view = "auth.login"
 
-# Initialize session support
-from flask_session import Session
-sess = Session()
-app.config['SESSION_TYPE'] = SESSION_TYPE
-app.config['SESSION_FILE_DIR'] = SESSION_FILE_DIR
-app.config['SESSION_PERMANENT'] = SESSION_PERMANENT
-# NOTE: For production, set SESSION_COOKIE_SECURE = True and use HTTPS
-sess.init_app(app)
 
 @login_manager.user_loader
 def load_user(user_id):
-    db = models.SessionLocal()
-    user = db.query(models.User).filter_by(id=user_id).first()
-    db.close()
-    if user:
-        return user
+    try:
+        with models.SessionLocal() as db:
+            user = db.get(models.User, int(user_id))
+            if user and user.status == "active" and user.is_confirmed:
+                return user
+    except (TypeError, ValueError):
+        return None
     return None
 
-# Import blueprints after app creation to avoid circular imports
+
 from blueprints.auth import auth_bp
 from blueprints.lost_and_found import lost_and_found_bp
 from blueprints.marketplace import marketplace_bp
 
-# Register blueprints
 app.register_blueprint(auth_bp)
 app.register_blueprint(lost_and_found_bp)
 app.register_blueprint(marketplace_bp)
 
-@app.route('/')
-def index():
-    """Redirect to the most appropriate page based on login status"""
-    if current_user.is_authenticated:
-        return redirect(url_for('lost_and_found.dashboard'))
-    return redirect(url_for('auth.login'))
 
-# Context processor to inject user info into templates
+@app.before_request
+def restrict_guest():
+    # Guests can browse but never mutate or update the shared guest account.
+    if current_user.is_authenticated and current_user.role == "guest":
+        if request.endpoint == "auth.logout":
+            return None
+        if request.method not in {"GET", "HEAD", "OPTIONS"} or request.endpoint in {
+            "auth.profile", "lost_and_found.report", "lost_and_found.edit_item",
+            "marketplace.create", "marketplace.edit_item",
+        }:
+            flash("Sign out and create a personal account to continue.", "warning")
+            return redirect(url_for("lost_and_found.dashboard"))
+    return None
+
+
+@app.route("/")
+def index():
+    return redirect(url_for("lost_and_found.dashboard" if current_user.is_authenticated else "auth.login"))
+
+
 @app.context_processor
 def inject_user_info():
-    if current_user.is_authenticated:
-        db = models.SessionLocal()
-        user = db.query(models.User).filter_by(id=current_user.id).first()
-        db.close()
-        if user:
-            return {'get_user_info': lambda: user}
-    return {'get_user_info': lambda: None}
+    return {"get_user_info": lambda: current_user if current_user.is_authenticated else None}
 
-# Handle 404 errors
+
+@app.after_request
+def security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
+
+@app.errorhandler(CSRFError)
+def csrf_error(error):
+    flash("Your session or form has expired. Please try again.", "warning")
+    return render_template("400.html"), 400
+
+
+@app.errorhandler(400)
+@app.errorhandler(413)
+def bad_request(error):
+    return render_template("400.html"), error.code
+
+
 @app.errorhandler(404)
-def page_not_found(e):
-    return render_template('404.html'), 404
+def page_not_found(error):
+    return render_template("404.html"), 404
 
-# Handle 500 errors
+
 @app.errorhandler(500)
-def server_error(e):
-    return render_template('500.html'), 500
+def server_error(error):
+    return render_template("500.html"), 500
 
-@app.route('/test_supabase')
-def test_supabase():
-    from models import test_supabase_connection
-    return str(test_supabase_connection())
 
-if __name__ == '__main__':
-    import os
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port, debug=True)
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=int(os.environ.get("PORT", 5000)), debug=False)

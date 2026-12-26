@@ -1,16 +1,17 @@
-# .dockerignore
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
+venv/
+.venv/
+**/__pycache__/
+**/*.pyc
 *.db
 *.sqlite3
-*.env
+.env
 .env.*
 flask_session/
-static/images/
 .git
 .github
 .DS_Store
+**/.DS_Store
+.pytest_cache
+.ruff_cache
 .vscode
 .idea

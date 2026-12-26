@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% block title %}Request could not be processed{% endblock %}
+{% block content %}
+<div class="container py-5 text-center">
+  <h1>Request could not be processed</h1>
+  <p>The form may have expired or the uploaded file may be too large.</p>
+  <a href="{{ url_for('index') }}" class="btn btn-primary">Return to FoundIt</a>
+</div>
+{% endblock %}

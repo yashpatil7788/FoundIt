@@ -333,6 +333,7 @@
   {% endif %}
   
   <form method="POST" action="{{ url_for('auth.register') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="form-group">
       <label for="username" class="form-label">Username</label>
       <input type="text" class="form-control" id="username" name="username" placeholder="Choose a unique username" required>
@@ -361,17 +362,17 @@
         <div class="role-option" onclick="selectRole('student')" id="role-student">
           <i class="fas fa-user-graduate"></i>
           <h4>Student</h4>
-          <p>Access course materials, connect with peers, and track your progress</p>
+          <p>Student campus profile</p>
         </div>
         <div class="role-option" onclick="selectRole('faculty')" id="role-faculty">
           <i class="fas fa-chalkboard-teacher"></i>
           <h4>Faculty</h4>
-          <p>Manage courses, interact with students, and access teaching resources</p>
+          <p>Faculty campus profile</p>
         </div>
         <div class="role-option" onclick="selectRole('staff')" id="role-staff">
           <i class="fas fa-briefcase"></i>
           <h4>Staff</h4>
-          <p>Access administrative tools, manage campus resources, and support users</p>
+          <p>Staff campus profile (no admin privileges)</p>
         </div>
       </div>
       <input type="hidden" name="role" id="selected_role" value="student">

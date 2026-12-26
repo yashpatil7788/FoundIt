@@ -151,6 +151,7 @@
   <h2 class="form-title">Report Lost or Found Item</h2>
   <form action="{{ url_for('lost_and_found.report') }}"
         method="POST" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
     <div class="row">
       <div class="col-md-6">

@@ -151,6 +151,7 @@
                 <h2 class="form-title">Edit Marketplace Item</h2>
                 
                 <form action="{{ url_for('marketplace.edit_item', item_id=item.id) }}" method="POST" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <div class="row">
                         <div class="col-md-6">
                             <div class="form-group">
@@ -213,9 +214,7 @@
                     <div class="form-group">
                       <label>Current Image</label>
                       <div class="current-image">
-                        <img src="{{ item.image_path
-                               and url_for('static', filename=item.image_path[1:])
-                               or 'https://dummyimage.com/600x400/cccccc/000000.png&text=No+Image' }}"
+                        <img src="{{ item.images[0].image_url if item.images else 'https://dummyimage.com/600x400/cccccc/000000.png&text=No+Image' }}"
                              alt="{{ item.name }}">
                       </div>
             

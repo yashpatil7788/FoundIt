@@ -1,11 +1,7 @@
-# api/index.py
-import sys, os
-# add project root to path so you can import Main.py
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+"""Vercel WSGI entry point."""
+import sys
+from pathlib import Path
 
-# import your Flask app from Main.py
-from Main import app
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-# alias for Vercel
-# Vercel will now see `app` and mount your Flask app on /
-# (no need to expose it as `application`)
+from Main import app as app

@@ -191,7 +191,7 @@
       <div class="info-section">
         <div class="info-label">Priority</div>
         <div class="info-value">
-          {% if item.priority=='3' %}High{% elif item.priority=='2' %}Medium{% else %}Low{% endif %}
+          {% if item.priority==3 %}High{% elif item.priority==2 %}Medium{% else %}Low{% endif %}
         </div>
       </div>
       <div class="info-section">
@@ -200,11 +200,11 @@
       </div>
       <div class="info-section">
         <div class="info-label">Contact Information</div>
-        <div class="info-value">{{ item.contact_info }}</div>
+        <div class="info-value">{{ 'Sign in to view contact details' if current_user.role == 'guest' else item.contact_info }}</div>
       </div>
       <div class="info-section">
         <div class="info-label">Posted By</div>
-        <div class="info-value">{{ item.username }}</div>
+        <div class="info-value">{{ item.user.username if item.user else 'Unknown' }}</div>
       </div>
       <div class="action-buttons">
         <a href="{{ url_for('lost_and_found.dashboard') }}" class="btn-action btn-back">
@@ -215,19 +215,22 @@
             <i class="fas fa-edit"></i> Edit
           </a>
           <form method="post" action="{{ url_for('lost_and_found.delete_item', item_id=item.id) }}" class="d-inline" onsubmit="return confirm('Delete this item?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="btn-action btn-delete">
               <i class="fas fa-trash"></i> Delete
             </button>
           </form>
         {% endif %}
-        {% if item.status=='found' and item.user_id != current_user.id %}
+        {% if item.status=='found' and item.user_id != current_user.id and current_user.role != 'guest' %}
           <form method="post" action="{{ url_for('lost_and_found.claim_item', item_id=item.id) }}" class="d-inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="btn-action btn-primary">
               <i class="fas fa-handshake"></i> Claim
             </button>
           </form>
-        {% elif item.status=='lost' and item.user_id != current_user.id %}
+        {% elif item.status=='lost' and item.user_id != current_user.id and current_user.role != 'guest' %}
           <form method="post" action="{{ url_for('lost_and_found.found_user', item_id=item.id) }}" class="d-inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="btn-action btn-success">
               <i class="fas fa-check"></i> Found It
             </button>
@@ -235,6 +238,7 @@
         {% endif %}
         {% if found_by_user and (item.user_id==current_user.id or user.is_admin) %}
           <form method="post" action="{{ url_for('lost_and_found.remove_found', item_id=item.id) }}" class="d-inline" onsubmit="return confirm('Remove found tag?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="btn-action btn-secondary">
               <i class="fas fa-undo"></i> Remove Found
             </button>
@@ -242,6 +246,7 @@
         {% endif %}
         {% if item.status=='claimed' and (item.user_id==current_user.id or user.is_admin) %}
           <form method="post" action="{{ url_for('lost_and_found.remove_claim', item_id=item.id) }}" class="d-inline" onsubmit="return confirm('Remove claim?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="btn-action btn-secondary">
               <i class="fas fa-undo"></i> Remove Claim
             </button>
@@ -251,4 +256,6 @@
     </div>
   </div>
 </div>
+{% set feedback_endpoint = 'lost_and_found.add_feedback' %}
+{% include 'feedback.html' %}
 {% endblock %}
