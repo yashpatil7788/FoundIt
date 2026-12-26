@@ -185,34 +185,38 @@
                 <p><i class="fas fa-list-ul"></i> <strong>Category:</strong> {{ item.category|capitalize }}</p>
             </div>
             
-            {% if current_user.is_authenticated and (item.user_id == current_user.id or user['is_admin']) %}
+            {% if current_user.is_authenticated and (item.user_id == current_user.id or user.is_admin) %}
             <div class="seller-info">
-                <p><strong>Seller:</strong> {{ item.username }}</p>
+                <p><strong>Seller:</strong> {{ item.user.username if item.user else 'Unknown' }}</p>
                 <p><i class="fas fa-envelope"></i> <strong>Contact:</strong> {{ item.contact_info }}</p>
             </div>
             {% endif %}
             
             <div class="action-buttons">
-                {% if current_user.is_authenticated and (item.user_id == current_user.id or user['is_admin']) %}
+                {% if current_user.is_authenticated and (item.user_id == current_user.id or user.is_admin) %}
                     <a href="{{ url_for('marketplace.edit_item', item_id=item.id) }}" class="btn btn-edit">
                         <i class="fas fa-edit"></i> Edit
                     </a>
                     <form method="POST" action="{{ url_for('marketplace.delete_item', item_id=item.id) }}" class="d-inline" 
                           onsubmit="return confirm('Are you sure you want to delete this item?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                         <button type="submit" class="btn btn-delete">
                             <i class="fas fa-trash-alt"></i> Delete
                         </button>
                     </form>
-                    <a href="mailto:{{ item.contact_info }}" class="btn btn-contact">
-                        <i class="fas fa-envelope"></i> Contact Seller
+                    <a href="tel:{{ item.contact_info }}" class="btn btn-contact">
+                        <i class="fas fa-envelope"></i> Call Seller
                     </a>
-                {% elif current_user.is_authenticated and item.status == 'available' %}
-                    <a href="{{ url_for('marketplace.buy_item', item_id=item.id) }}" class="btn btn-primary">
-                        <i class="fas fa-shopping-cart"></i> Buy
-                    </a>
+                {% elif current_user.is_authenticated and current_user.role != 'guest' and item.status == 'available' %}
+                    <form method="post" action="{{ url_for('marketplace.buy_item', item_id=item.id) }}" onsubmit="return confirm('Mark this item as purchased and download seller contact details?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <button type="submit" class="btn btn-primary"><i class="fas fa-shopping-cart"></i> Buy</button>
+                    </form>
                 {% endif %}
             </div>
         </div>
     </div>
 </div>
+{% set feedback_endpoint = 'marketplace.add_feedback' %}
+{% include 'feedback.html' %}
 {% endblock %}

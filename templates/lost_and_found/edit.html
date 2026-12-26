@@ -144,6 +144,7 @@
   <h2 class="form-title">Edit Lost & Found Item</h2>
   <form action="{{ url_for('lost_and_found.edit_item', item_id=item.id) }}"
         method="POST" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
 
     <div class="row">
       <div class="col-md-6">
@@ -200,6 +201,12 @@
                      {{ 'checked' if item.status=='found' else '' }}>
               <label for="found" class="form-check-label">Found</label>
             </div>
+            {% if item.status == 'claimed' %}
+            <div class="form-check form-check-inline">
+              <input type="radio" id="claimed" name="status" value="claimed" class="form-check-input" checked>
+              <label for="claimed" class="form-check-label">Claimed</label>
+            </div>
+            {% endif %}
           </div>
         </div>
       </div>
@@ -208,7 +215,7 @@
         <div class="form-group">
           <label for="date">Date/Time</label>
           <input type="datetime-local" id="date" name="date"
-                 class="form-control" value="{{ item.date }}" required>
+                 class="form-control" value="{{ item.date.strftime('%Y-%m-%dT%H:%M') if item.date else '' }}" required>
         </div>
 
         <div class="form-group">
@@ -230,9 +237,7 @@
         <div class="form-group">
           <label>Current Image</label>
           <div class="current-image">
-            <img src="{{ item.image_path
-                   and url_for('static', filename=item.image_path[1:])
-                   or 'https://dummyimage.com/600x400/cccccc/000000.png&text=No+Image' }}"
+            <img src="{{ item.images[0].image_url if item.images else 'https://dummyimage.com/600x400/cccccc/000000.png&text=No+Image' }}"
                  alt="{{ item.name }}">
           </div>
 

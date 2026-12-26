@@ -276,6 +276,7 @@
                     <form method="post"
                           action="{{ url_for('marketplace.delete_item', item_id=item.id) }}"
                           class="d-inline" onsubmit="return confirm('Delete this listing?');">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                       <button type="submit" class="btn btn-danger btn-sm">Delete</button>
                     </form>
                   {% endif %}

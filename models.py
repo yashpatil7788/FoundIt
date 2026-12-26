@@ -1,18 +1,28 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from flask_login import UserMixin
-from config import POSTGRES_URI, SUPABASE_URL, SUPABASE_KEY, SUPABASE_LOSTFOUND_BUCKET, SUPABASE_MARKETPLACE_BUCKET
+from config import POSTGRES_URI, SUPABASE_URL, SUPABASE_KEY
 from sqlalchemy import create_engine, Column, Integer, String, DateTime, Float, Boolean, ForeignKey, Text, Numeric, and_
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker, relationship, foreign
+from sqlalchemy.orm import declarative_base, sessionmaker, relationship, foreign
 from supabase import create_client
-import hashlib
 import uuid
-import mimetypes
+from io import BytesIO
+from PIL import Image, ImageOps, UnidentifiedImageError
+from config import MAX_IMAGE_SIZE, MAX_UPLOAD_BYTES
+from sqlalchemy.pool import NullPool
+import os
+
+def utcnow():
+    """Naive UTC for compatibility with existing timestamp columns."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
 
 # SQLAlchemy setup
 Base = declarative_base()
-engine = create_engine(POSTGRES_URI)
-SessionLocal = sessionmaker(bind=engine)
+engine_options = {"pool_pre_ping": True, "hide_parameters": True}
+if POSTGRES_URI.startswith("postgresql") and os.getenv("VERCEL"):
+    engine_options["poolclass"] = NullPool
+engine = create_engine(POSTGRES_URI, **engine_options)
+SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 # Supabase client
 supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
@@ -27,8 +37,8 @@ class User(Base, UserMixin):
     profile_image = Column(String)
     status = Column(String, default='active')
     last_login = Column(DateTime)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow)
     is_admin = Column(Boolean, default=False)
     is_confirmed = Column(Boolean, default=False)
     lost_found_items = relationship('LostFoundItem', back_populates='user', foreign_keys='LostFoundItem.user_id')
@@ -50,7 +60,7 @@ class LostFoundItem(Base):
     category = Column(String)
     status = Column(String, nullable=False)
     priority = Column(Integer, default=1)
-    date = Column(DateTime, default=datetime.utcnow)
+    date = Column(DateTime, default=utcnow)
     location = Column(String)
     contact_info = Column(String)
     latitude = Column(Float)
@@ -60,12 +70,13 @@ class LostFoundItem(Base):
     claimed_by = Column(Integer, ForeignKey('user.id'))
     views = Column(Integer, default=0)
     is_deleted = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow)
     user = relationship('User', back_populates='lost_found_items', foreign_keys=[user_id])
     images = relationship(
         'ItemImage',
         back_populates='lost_found_item',
+        viewonly=True,
         primaryjoin=lambda: and_(
             LostFoundItem.id == foreign(ItemImage.item_id),
             ItemImage.item_type == 'lost_found'
@@ -81,18 +92,19 @@ class MarketplaceItem(Base):
     category = Column(String)
     condition = Column(String)
     status = Column(String, nullable=False)
-    date = Column(DateTime, default=datetime.utcnow)
+    date = Column(DateTime, default=utcnow)
     location = Column(String)
     contact_info = Column(String)
     user_id = Column(Integer, ForeignKey('user.id'), nullable=False)
     views = Column(Integer, default=0)
     is_deleted = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow)
     user = relationship('User', back_populates='marketplace_items', foreign_keys=[user_id])
     images = relationship(
         'ItemImage',
         back_populates='marketplace_item',
+        viewonly=True,
         primaryjoin=lambda: and_(
             MarketplaceItem.id == foreign(ItemImage.item_id),
             ItemImage.item_type == 'marketplace'
@@ -105,10 +117,11 @@ class ItemImage(Base):
     item_type = Column(String, nullable=False)  # 'lost_found' or 'marketplace'
     item_id = Column(Integer, nullable=False)
     image_url = Column(String, nullable=False)
-    uploaded_at = Column(DateTime, default=datetime.utcnow)
+    uploaded_at = Column(DateTime, default=utcnow)
     lost_found_item = relationship(
         'LostFoundItem',
         back_populates='images',
+        viewonly=True,
         primaryjoin=lambda: and_(
             foreign(ItemImage.item_id) == LostFoundItem.id,
             ItemImage.item_type == 'lost_found'
@@ -117,6 +130,7 @@ class ItemImage(Base):
     marketplace_item = relationship(
         'MarketplaceItem',
         back_populates='images',
+        viewonly=True,
         primaryjoin=lambda: and_(
             foreign(ItemImage.item_id) == MarketplaceItem.id,
             ItemImage.item_type == 'marketplace'
@@ -131,7 +145,7 @@ class Feedback(Base):
     item_id = Column(Integer, nullable=False)
     comment = Column(Text)
     rating = Column(Integer)
-    date = Column(DateTime, default=datetime.utcnow)
+    date = Column(DateTime, default=utcnow)
 
 class Notification(Base):
     __tablename__ = 'notification'
@@ -139,7 +153,7 @@ class Notification(Base):
     user_id = Column(Integer, ForeignKey('user.id'), nullable=False)
     message = Column(Text, nullable=False)
     is_read = Column(Boolean, default=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
 class Transaction(Base):
     __tablename__ = 'transaction'
@@ -148,8 +162,8 @@ class Transaction(Base):
     seller_id = Column(Integer, ForeignKey('user.id'), nullable=False)
     item_id = Column(Integer, ForeignKey('marketplace_item.id'), nullable=False)
     status = Column(String, nullable=False)
-    created_at = Column(DateTime, default=datetime.utcnow)
-    updated_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
+    updated_at = Column(DateTime, default=utcnow)
 
 class Log(Base):
     __tablename__ = 'log'
@@ -157,7 +171,7 @@ class Log(Base):
     user_id = Column(Integer, ForeignKey('user.id'))
     action = Column(String, nullable=False)
     details = Column(Text)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=utcnow)
 
 # DB session helper
 def get_db():
@@ -167,36 +181,47 @@ def get_db():
     finally:
         db.close()
 
-def test_supabase_connection():
-    try:
-        # Try to list storage buckets (should always succeed if connected)
-        res = supabase.storage.list_buckets()
-        return True if isinstance(res, list) else False
-    except Exception as e:
-        print("Supabase connection error:", e)
-        return str(e)
+class ImageValidationError(ValueError):
+    pass
+
+
+class ImageUploadError(RuntimeError):
+    pass
+
 
 def upload_image_to_supabase(file, filename, bucket):
+    """Decode, resize and re-encode actual image data before public upload."""
+    if not filename or "." not in filename or filename.rsplit(".", 1)[1].lower() not in {"png", "jpg", "jpeg", "webp"}:
+        raise ImageValidationError("Choose a PNG, JPEG or WEBP image.")
+    data = file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ImageValidationError("Images must be no larger than 4 MB.")
     try:
-        unique_filename = f"{uuid.uuid4().hex}_{filename}"
-        content_type = mimetypes.guess_type(filename)[0] or 'application/octet-stream'
-        file_options = {"content-type": content_type}
-        file_bytes = file.read()
-        res = supabase.storage.from_(bucket).upload(
-            path=unique_filename,
-            file=file_bytes,
-            file_options=file_options
+        with Image.open(BytesIO(data)) as image:
+            if image.format not in {"JPEG", "PNG", "WEBP"} or image.width * image.height > 20_000_000:
+                raise ImageValidationError("Unsupported or oversized image.")
+            image.load()
+            image = ImageOps.exif_transpose(image)
+            image.thumbnail(MAX_IMAGE_SIZE)
+            buffer = BytesIO()
+            image.convert("RGB").save(buffer, format="JPEG", quality=85)
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
+        raise ImageValidationError("The uploaded file is not a valid image.") from exc
+    path = f"{uuid.uuid4().hex}.jpg"
+    try:
+        supabase.storage.from_(bucket).upload(
+            path=path, file=buffer.getvalue(), file_options={"content-type": "image/jpeg"}
         )
-        # If response is UploadResponse, use .path
-        if hasattr(res, 'path') and res.path:
-            return f"{SUPABASE_URL}/storage/v1/object/public/{bucket}/{res.path}"
-        # If response is dict (error case)
-        if isinstance(res, dict):
-            if "error" in res and res["error"] is not None:
-                raise Exception("Image upload failed: " + str(res["error"]))
-            elif "data" in res and res["data"] and "path" in res["data"]:
-                return f"{SUPABASE_URL}/storage/v1/object/public/{bucket}/{res['data']['path']}"
-        # Fallback
-        raise Exception("Image upload failed (unrecognized response structure)")
-    except Exception as e:
-        raise Exception("Image upload failed: " + str(e))
+        return f"{SUPABASE_URL.rstrip('/')}/storage/v1/object/public/{bucket}/{path}"
+    except Exception as exc:
+        raise ImageUploadError("Image storage is unavailable. Please try again.") from exc
+
+
+def remove_uploaded_image(url, bucket):
+    """Best-effort compensation if the database transaction fails after upload."""
+    if url:
+        try:
+            supabase.storage.from_(bucket).remove([url.rsplit("/", 1)[-1]])
+        except Exception:
+            import logging
+            logging.exception("Could not remove an orphaned uploaded image")

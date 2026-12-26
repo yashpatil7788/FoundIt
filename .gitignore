@@ -1,7 +1,13 @@
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.DS_Store
 flask_session/
-lostnfound.db
-
-# Environment files
+*.db
+*.sqlite3
 .env
 .env.*
 !.env.example

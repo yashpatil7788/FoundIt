@@ -1,259 +1,232 @@
-from flask import render_template, redirect, url_for, request, flash
-from flask_login import login_required, current_user
-from werkzeug.utils import secure_filename
-from . import lost_and_found_bp
-from config import ALLOWED_EXTENSIONS
-from models import SessionLocal, LostFoundItem, ItemImage, upload_image_to_supabase, SUPABASE_LOSTFOUND_BUCKET, User, Category
-from sqlalchemy.orm import selectinload
+from datetime import datetime
 import re
 
-@lost_and_found_bp.route('/')
+from flask import flash, redirect, render_template, request, url_for
+from flask_login import current_user, login_required
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import selectinload
+from werkzeug.utils import secure_filename
+
+from config import SUPABASE_LOSTFOUND_BUCKET as BUCKET
+from models import (utcnow, SessionLocal, LostFoundItem, ItemImage, User, Category,
+                    ImageValidationError, ImageUploadError, upload_image_to_supabase,
+                    remove_uploaded_image)
+from services import (coordinate, enum_value, feedback_for, required_text,
+                      save_feedback, valid_category)
+from . import lost_and_found_bp
+
+
+def item_fields(db, form, editing=False):
+    contact = required_text(form, "contact_info", 20)
+    if not re.fullmatch(r"\d{10}", contact):
+        raise ValueError("Contact info must be a 10-digit phone number.")
+    try:
+        date = datetime.fromisoformat(required_text(form, "date", 40))
+    except ValueError:
+        raise ValueError("Enter a valid date and time.") from None
+    return {
+        "name": required_text(form, "name", 150),
+        "description": required_text(form, "description", 5000),
+        "category": valid_category(db, form, "lost_found"),
+        "priority": int(enum_value(form, "priority", {"1", "2", "3"})),
+        "status": enum_value(form, "status", {"lost", "found", "claimed"} if editing else {"lost", "found"}),
+        "date": date,
+        "location": required_text(form, "location"),
+        "contact_info": contact,
+    }
+
+
+def load_item(db, item_id, lock=False):
+    query = db.query(LostFoundItem).filter_by(id=item_id, is_deleted=False)
+    if lock:
+        return query.with_for_update().first()
+    return query.options(selectinload(LostFoundItem.images), selectinload(LostFoundItem.user)).first()
+
+
+def authorized(item):
+    return item.user_id == current_user.id or current_user.is_admin
+
+
+def categories_for(db):
+    return db.query(Category).filter_by(type="lost_found").order_by(Category.name).all()
+
+
+@lost_and_found_bp.route("/")
 @login_required
 def dashboard():
-    db = SessionLocal()
-    items = db.query(LostFoundItem).options(selectinload(LostFoundItem.images)).filter_by(is_deleted=False).order_by(LostFoundItem.date.desc()).all()
-    items_prior = db.query(LostFoundItem).options(selectinload(LostFoundItem.images)).filter_by(is_deleted=False).order_by(LostFoundItem.priority.desc()).all()
-    total_items = len(items)
-    total_lost = sum(1 for i in items if i.status == 'lost')
-    total_found = sum(1 for i in items if i.status == 'found')
-    recent_items = items_prior[:10]
-    categories = db.query(Category).filter_by(type='lost_found').all()
-    user = db.query(User).filter_by(id=current_user.id).first()
-    # DEBUG: Print image URLs for each item
-    for item in items:
-        print(f"Item {item.id} images:", [img.image_url for img in item.images])
-        if item.name.strip().lower() == "water bottle":
-            print("Bottle item images:", [(img.id, img.item_id, img.item_type, img.image_url) for img in item.images])
-    db.close()
-    return render_template('lost_and_found/dashboard.html', user=user, items=items, total_items=total_items, total_lost=total_lost, total_found=total_found, recent_items=recent_items, categories=categories)
+    with SessionLocal() as db:
+        items = (db.query(LostFoundItem).options(selectinload(LostFoundItem.images))
+                 .filter_by(is_deleted=False).order_by(LostFoundItem.date.desc()).all())
+        related_ids = {uid for item in items for uid in (item.found_by, item.claimed_by) if uid}
+        names = {user.id: user.username for user in db.query(User).filter(User.id.in_(related_ids)).all()} if related_ids else {}
+        for item in items:
+            item.found_by_user = names.get(item.found_by)
+            item.claimed_by_user = names.get(item.claimed_by)
+        recent = sorted(items, key=lambda i: i.priority or 1, reverse=True)[:10]
+        return render_template("lost_and_found/dashboard.html", user=current_user, items=items,
+                               total_items=len(items), total_lost=sum(i.status == "lost" for i in items),
+                               total_found=sum(i.status == "found" for i in items),
+                               recent_items=recent, categories=categories_for(db))
 
-@lost_and_found_bp.route('/item/<int:item_id>')
+
+@lost_and_found_bp.route("/item/<int:item_id>")
 @login_required
 def item_detail(item_id):
-    db = SessionLocal()
-    item = db.query(LostFoundItem).options(selectinload(LostFoundItem.images)).filter_by(id=item_id, is_deleted=False).first()
-    if not item:
-        db.close()
-        flash('Item not found', 'danger')
-        return redirect(url_for('lost_and_found.dashboard'))
-    user = db.query(User).filter_by(id=current_user.id).first()
-    found_by_user = db.query(User).filter_by(id=item.found_by).first().username if item.found_by else None
-    claimed_by_user = db.query(User).filter_by(id=item.claimed_by).first().username if item.claimed_by else None
-    feedback = []  # TODO: Refactor feedback to use ORM if needed
-    db.close()
-    return render_template('lost_and_found/detail.html', item=item, feedback=feedback, user=user, found_by_user=found_by_user, claimed_by_user=claimed_by_user)
+    with SessionLocal() as db:
+        item = load_item(db, item_id)
+        if not item:
+            flash("Item not found.", "danger")
+            return redirect(url_for("lost_and_found.dashboard"))
+        finder = db.get(User, item.found_by) if item.found_by else None
+        claimer = db.get(User, item.claimed_by) if item.claimed_by else None
+        return render_template("lost_and_found/detail.html", item=item, user=current_user,
+                               feedback=feedback_for(db, "lost_found", item.id),
+                               found_by_user=finder.username if finder else None,
+                               claimed_by_user=claimer.username if claimer else None)
 
-@lost_and_found_bp.route('/new', methods=['GET', 'POST'])
+
+@lost_and_found_bp.route("/new", methods=["GET", "POST"])
 @login_required
 def report():
-    db = SessionLocal()
-    user = db.query(User).filter_by(id=current_user.id).first()
-    if user and user.username == 'temp':
-        flash('You need to create an account to report items', 'warning')
-        db.close()
-        return redirect(url_for('auth.register'))
-    if request.method == 'POST':
-        form = request.form
-        contact = form.get('contact_info', '').strip()
-        if not re.fullmatch(r"\d{10}", contact):
-            flash('Contact info must be a 10-digit phone number', 'danger')
-            db.close()
-            return redirect(url_for('lost_and_found.report'))
-        file = request.files.get('image')
-        img_url = None
-        if file and file.filename and '.' in file.filename and file.filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS:
-            fn = secure_filename(file.filename)
-            img_url = upload_image_to_supabase(file, fn, SUPABASE_LOSTFOUND_BUCKET)
-        else:
-            flash('Invalid file format. Only JPG, PNG, JPEG and WEBP are allowed.', 'danger')
-            db.close()
-            return redirect(url_for('lost_and_found.report'))
-        # Convert latitude/longitude to float or None
-        latitude = form.get('latitude')
-        longitude = form.get('longitude')
-        latitude = float(latitude) if latitude not in (None, "") else None
-        longitude = float(longitude) if longitude not in (None, "") else None
-        item = LostFoundItem(
-            priority=form['priority'],
-            name=form['name'],
-            description=form['description'],
-            category=form['category'],
-            status=form['status'],
-            date=form['date'],
-            location=form['location'],
-            contact_info=form['contact_info'],
-            latitude=latitude,
-            longitude=longitude,
-            user_id=current_user.id
-        )
-        db.add(item)
-        db.commit()
-        if img_url:
-            image = ItemImage(item_type='lost_found', item_id=item.id, image_url=img_url)
-            db.add(image)
-            db.commit()
-        flash('Report submitted successfully!', 'success')
-        db.close()
-        return redirect(url_for('lost_and_found.dashboard'))
-    categories = db.query(Category).filter_by(type='lost_found').all()
-    db.close()
-    return render_template('lost_and_found/report.html', categories=categories)
+    if request.method == "POST":
+        image_url = None
+        try:
+            with SessionLocal.begin() as db:
+                fields = item_fields(db, request.form)
+                fields["latitude"] = coordinate(request.form, "latitude", 90)
+                fields["longitude"] = coordinate(request.form, "longitude", 180)
+                file = request.files.get("image")
+                if not file or not file.filename:
+                    raise ValueError("Choose an item image.")
+                image_url = upload_image_to_supabase(file, secure_filename(file.filename), BUCKET)
+                item = LostFoundItem(**fields, user_id=current_user.id)
+                db.add(item)
+                db.flush()
+                db.add(ItemImage(item_type="lost_found", item_id=item.id, image_url=image_url))
+            flash("Report submitted successfully!", "success")
+            return redirect(url_for("lost_and_found.dashboard"))
+        except (ValueError, ImageValidationError, ImageUploadError, SQLAlchemyError) as exc:
+            remove_uploaded_image(image_url, BUCKET)
+            flash("Could not save report. Please try again." if isinstance(exc, SQLAlchemyError) else str(exc), "danger")
+    with SessionLocal() as db:
+        return render_template("lost_and_found/report.html", categories=categories_for(db))
 
-@lost_and_found_bp.route('/edit/<int:item_id>', methods=['GET', 'POST'])
+
+@lost_and_found_bp.route("/edit/<int:item_id>", methods=["GET", "POST"])
 @login_required
 def edit_item(item_id):
-    db = SessionLocal()
-    item = db.query(LostFoundItem).filter_by(id=item_id).first()
-    if not item:
-        flash('Item not found', 'danger')
-        db.close()
-        return redirect(url_for('lost_and_found.dashboard'))
-    user = db.query(User).filter_by(id=current_user.id).first()
-    if not (item.user_id == current_user.id or user.is_admin):
-        flash('You are not authorized to edit this item', 'danger')
-        db.close()
-        return redirect(url_for('lost_and_found.dashboard'))
-    if request.method == 'POST':
-        form = request.form
-        contact = form.get('contact_info', '').strip()
-        if not re.fullmatch(r"\d{10}", contact):
-            flash('Contact info must be a 10-digit phone number', 'danger')
-            db.close()
-            return redirect(url_for('lost_and_found.edit_item', item_id=item_id))
-        file = request.files.get('image_path')
-        img_url = None
-        if file and file.filename and '.' in file.filename and file.filename.rsplit('.', 1)[1].lower() in ALLOWED_EXTENSIONS:
-            fn = secure_filename(file.filename)
-            img_url = upload_image_to_supabase(file, fn, SUPABASE_LOSTFOUND_BUCKET)
-            image = ItemImage(item_type='lost_found', item_id=item.id, image_url=img_url)
-            db.add(image)
-        # Update item fields
-        item.priority = form['priority']
-        item.name = form['name']
-        item.description = form['description']
-        item.category = form['category']
-        item.status = form['status']
-        item.location = form['location']
-        item.contact_info = form['contact_info']
-        # Clear tags if status changed
-        if form['status'] != 'found':
-            item.found_by = None
-        if form['status'] != 'claimed':
-            item.claimed_by = None
-        db.commit()
-        flash('Item updated successfully!', 'success')
-        db.close()
-        return redirect(url_for('lost_and_found.item_detail', item_id=item_id))
-    categories = db.query(Category).filter_by(type='lost_found').all()
-    db.close()
-    return render_template('lost_and_found/edit.html', item=item, categories=categories)
+    image_url = None
+    if request.method == "POST":
+        try:
+            with SessionLocal.begin() as db:
+                item = load_item(db, item_id, lock=True)
+                if not item or not authorized(item):
+                    flash("Item not found or not authorized.", "danger")
+                    return redirect(url_for("lost_and_found.dashboard"))
+                fields = item_fields(db, request.form, editing=True)
+                if fields["status"] == "claimed" and item.status != "claimed":
+                    raise ValueError("Claims must use the claim workflow.")
+                # Retain an existing claimed status unless explicitly reset by its owner.
+                if fields["status"] == "lost":
+                    item.found_by = None
+                if fields["status"] != "claimed":
+                    item.claimed_by = None
+                for name in ("latitude", "longitude"):
+                    if name in request.form:
+                        fields[name] = coordinate(request.form, name, 90 if name == "latitude" else 180)
+                file = request.files.get("image_path")
+                if file and file.filename:
+                    image_url = upload_image_to_supabase(file, secure_filename(file.filename), BUCKET)
+                    db.add(ItemImage(item_type="lost_found", item_id=item.id, image_url=image_url))
+                for name, value in fields.items():
+                    setattr(item, name, value)
+                item.updated_at = utcnow()
+            flash("Item updated successfully!", "success")
+            return redirect(url_for("lost_and_found.item_detail", item_id=item_id))
+        except (ValueError, ImageValidationError, ImageUploadError, SQLAlchemyError) as exc:
+            remove_uploaded_image(image_url, BUCKET)
+            flash("Could not save item. Please try again." if isinstance(exc, SQLAlchemyError) else str(exc), "danger")
+    with SessionLocal() as db:
+        item = load_item(db, item_id)
+        if not item or not authorized(item):
+            flash("Item not found or not authorized.", "danger")
+            return redirect(url_for("lost_and_found.dashboard"))
+        return render_template("lost_and_found/edit.html", item=item, categories=categories_for(db))
 
-@lost_and_found_bp.route('/delete/<int:item_id>', methods=['POST'])
+
+@lost_and_found_bp.route("/delete/<int:item_id>", methods=["POST"])
 @login_required
 def delete_item(item_id):
-    db = SessionLocal()
-    item = db.query(LostFoundItem).filter_by(id=item_id).first()
-    if not item:
-        flash('Item not found', 'danger')
-        db.close()
-        return redirect(url_for('lost_and_found.dashboard'))
-    user = db.query(User).filter_by(id=current_user.id).first()
-    if not (item.user_id == current_user.id or user.is_admin):
-        flash('You are not authorized to delete this item', 'danger')
-        db.close()
-        return redirect(url_for('lost_and_found.dashboard'))
-    # Soft delete the item
-    item.is_deleted = True
-    db.commit()
-    flash('Item deleted successfully!', 'success')
-    db.close()
-    return redirect(url_for('lost_and_found.dashboard'))
+    with SessionLocal.begin() as db:
+        item = load_item(db, item_id, lock=True)
+        if not item or not authorized(item):
+            flash("Item not found or not authorized.", "danger")
+        else:
+            item.is_deleted = True
+            flash("Item deleted successfully!", "success")
+    return redirect(url_for("lost_and_found.dashboard"))
 
-@lost_and_found_bp.route('/item/<int:item_id>/claim', methods=['POST'])
+
+def transition(item_id, original, target, field, success):
+    with SessionLocal.begin() as db:
+        updated = db.query(LostFoundItem).filter(
+            LostFoundItem.id == item_id, LostFoundItem.is_deleted.is_(False),
+            LostFoundItem.status == original, LostFoundItem.user_id != current_user.id
+        ).update({"status": target, field: current_user.id, "updated_at": utcnow()},
+                 synchronize_session=False)
+    flash(success if updated == 1 else "Item status has changed or the operation is not allowed.",
+          "success" if updated == 1 else "warning")
+    return redirect(url_for("lost_and_found.item_detail", item_id=item_id))
+
+
+@lost_and_found_bp.route("/item/<int:item_id>/claim", methods=["POST"])
 @login_required
 def claim_item(item_id):
-    db = SessionLocal()
-    item = db.query(LostFoundItem).filter_by(id=item_id, is_deleted=False).first()
-    if not item or item.status != 'found':
-        flash('Invalid operation.', 'danger')
-        db.close()
-        return redirect(url_for('lost_and_found.item_detail', item_id=item_id))
-    if item.user_id == current_user.id:
-        flash('Cannot claim your own item.', 'warning')
-        db.close()
-        return redirect(url_for('lost_and_found.item_detail', item_id=item_id))
-    # Update status and claimer
-    item.status = 'claimed'
-    item.claimed_by = current_user.id
-    db.commit()
-    flash('Item claimed successfully!', 'success')
-    db.close()
-    return redirect(url_for('lost_and_found.item_detail', item_id=item_id))
+    return transition(item_id, "found", "claimed", "claimed_by", "Item claimed successfully!")
 
-@lost_and_found_bp.route('/item/<int:item_id>/found_user', methods=['POST'])
+
+@lost_and_found_bp.route("/item/<int:item_id>/found_user", methods=["POST"])
 @login_required
 def found_user(item_id):
-    db = SessionLocal()
-    item = db.query(LostFoundItem).filter_by(id=item_id, is_deleted=False).first()
-    if not item or item.status != 'lost':
-        flash('Invalid operation.', 'danger')
-        db.close()
-        return redirect(url_for('lost_and_found.item_detail', item_id=item_id))
-    if item.user_id == current_user.id:
-        flash('Cannot mark your own item as found.', 'warning')
-        db.close()
-        return redirect(url_for('lost_and_found.item_detail', item_id=item_id))
-    # Update status and finder
-    item.status = 'found'
-    item.found_by = current_user.id
-    db.commit()
-    flash('Item marked as found!', 'success')
-    db.close()
-    return redirect(url_for('lost_and_found.item_detail', item_id=item_id))
+    return transition(item_id, "lost", "found", "found_by", "Item marked as found!")
 
-@lost_and_found_bp.route('/item/<int:item_id>/remove_claim', methods=['POST'])
+
+@lost_and_found_bp.route("/item/<int:item_id>/remove_claim", methods=["POST"])
 @login_required
 def remove_claim(item_id):
-    db = SessionLocal()
-    item = db.query(LostFoundItem).filter_by(id=item_id, is_deleted=False).first()
-    user = db.query(User).filter_by(id=current_user.id).first()
-    # Only owner or admin can remove claim
-    if not item or not (item.user_id == current_user.id or user.is_admin):
-        flash('Not authorized to remove claim.', 'danger')
-        db.close()
-        return redirect(url_for('lost_and_found.dashboard'))
-    # Only remove for claimed items
-    if item.status != 'claimed':
-        flash('Item is not claimed.', 'warning')
-        db.close()
-        return redirect(url_for('lost_and_found.dashboard'))
-    # Reset status and clear claimer
-    item.status = 'found'
-    item.claimed_by = None
-    db.commit()
-    flash('Claim removed; item status set back to Found.', 'success')
-    db.close()
-    return redirect(url_for('lost_and_found.dashboard'))
+    with SessionLocal.begin() as db:
+        item = load_item(db, item_id, lock=True)
+        if not item or not authorized(item) or item.status != "claimed":
+            flash("Not authorized or item is not claimed.", "warning")
+        else:
+            item.status = "found"
+            item.claimed_by = None
+            flash("Claim removed; item status set back to Found.", "success")
+    return redirect(url_for("lost_and_found.item_detail", item_id=item_id))
 
-@lost_and_found_bp.route('/item/<int:item_id>/remove_found', methods=['POST'])
+
+@lost_and_found_bp.route("/item/<int:item_id>/remove_found", methods=["POST"])
 @login_required
 def remove_found(item_id):
-    db = SessionLocal()
-    item = db.query(LostFoundItem).filter_by(id=item_id, is_deleted=False).first()
-    user = db.query(User).filter_by(id=current_user.id).first()
-    # Only owner or admin can remove found tag
-    if not item or not (item.user_id == current_user.id or user.is_admin):
-        flash('Not authorized to remove found tag.', 'danger')
-        db.close()
-        return redirect(url_for('lost_and_found.dashboard'))
-    # Only if a found_by tag exists
-    if not item.found_by:
-        flash('No found tag to remove.', 'warning')
-        db.close()
-        return redirect(url_for('lost_and_found.item_detail', item_id=item_id))
-    # Clear found_by tag but keep status and category unchanged
-    item.found_by = None
-    db.commit()
-    flash('Found tag removed.', 'success')
-    db.close()
-    return redirect(request.referrer or url_for('lost_and_found.dashboard'))
+    with SessionLocal.begin() as db:
+        item = load_item(db, item_id, lock=True)
+        if not item or not authorized(item) or not item.found_by:
+            flash("Not authorized or no finder is recorded.", "warning")
+        else:
+            item.found_by = None
+            flash("Found tag removed.", "success")
+    return redirect(url_for("lost_and_found.item_detail", item_id=item_id))
+
+
+@lost_and_found_bp.route("/item/<int:item_id>/feedback", methods=["POST"])
+@login_required
+def add_feedback(item_id):
+    try:
+        with SessionLocal.begin() as db:
+            if not load_item(db, item_id, lock=True):
+                raise ValueError("Item not found.")
+            save_feedback(db, "lost_found", item_id, current_user.id, request.form)
+        flash("Feedback saved.", "success")
+    except ValueError as exc:
+        flash(str(exc), "danger")
+    return redirect(url_for("lost_and_found.item_detail", item_id=item_id))

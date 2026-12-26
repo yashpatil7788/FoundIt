@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{% block title %}FoundIt{% endblock %}</title>
@@ -166,8 +167,11 @@
                 </ul>
                 <div class="d-flex">
                     {% if current_user.is_authenticated %}
-                        {% if current_user.id == 'temp' %}
-                            <a href="{{ url_for('auth.login') }}" class="btn btn-outline-light">Login</a>
+                        {% if current_user.role == 'guest' %}
+                            <form method="post" action="{{ url_for('auth.logout') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                              <button type="submit" class="btn btn-outline-light">Exit guest mode</button>
+                            </form>
                         {% else %}
                             <a href="{{ url_for('auth.profile') }}" class="btn btn-outline-light">Profile</a>
                         {% endif %}
